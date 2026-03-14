@@ -255,6 +255,78 @@ app.get('/quiz', (req, res) => {
     }
 });
 
+// --- ENDPOINT: Student Answer Submission & Adaptive Difficulty ---
+app.post('/submit-answer', (req, res) => {
+    try {
+        const { student_id, question_id, selected_answer } = req.body;
+
+        if (!student_id || !question_id || !selected_answer) {
+            return res.status(400).json({ error: "student_id, question_id, and selected_answer are required." });
+        }
+
+        // 1. Fetch the question to check the real correct answer
+        const question = db.prepare('SELECT * FROM questions WHERE id = ?').get(question_id);
+        
+        if (!question) {
+            return res.status(404).json({ error: "Question not found." });
+        }
+
+        // 2. Check if the answer is correct (case-insensitive to be safe)
+        const isCorrect = (selected_answer.trim().toLowerCase() === question.correct_answer.trim().toLowerCase());
+
+        // 3. Ensure the student profile exists (if this is their first time, create a profile starting at 'easy')
+        db.prepare(`
+            INSERT INTO student_profiles (student_id, current_difficulty) 
+            VALUES (?, 'easy') 
+            ON CONFLICT(student_id) DO NOTHING
+        `).run(student_id);
+
+        // Fetch their current profile
+        const student = db.prepare('SELECT * FROM student_profiles WHERE student_id = ?').get(student_id);
+        let newDifficulty = student.current_difficulty;
+
+        // 4. THE ADAPTIVE LOGIC
+        if (isCorrect) {
+            // Reward correct answers by stepping up the difficulty
+            if (newDifficulty === 'easy') newDifficulty = 'medium';
+            else if (newDifficulty === 'medium') newDifficulty = 'hard';
+        } else {
+            // Provide grace on wrong answers by stepping down the difficulty
+            if (newDifficulty === 'hard') newDifficulty = 'medium';
+            else if (newDifficulty === 'medium') newDifficulty = 'easy';
+        }
+
+        // 5. Save the results and the profile update inside a single transaction
+        const transaction = db.transaction(() => {
+            // Update the student's difficulty profile
+            db.prepare('UPDATE student_profiles SET current_difficulty = ? WHERE student_id = ?').run(newDifficulty, student_id);
+
+            // Log the actual answer for analytics
+            const answerId = `ANS_${crypto.randomUUID()}`;
+            // SQLite doesn't have native booleans, so we save 1 for true and 0 for false
+            db.prepare(`
+                INSERT INTO student_answers (id, student_id, question_id, selected_answer, is_correct)
+                VALUES (?, ?, ?, ?, ?)
+            `).run(answerId, student_id, question_id, selected_answer, isCorrect ? 1 : 0); 
+        });
+
+        transaction();
+
+        // 6. Send the results back to the frontend
+        res.status(200).json({
+            message: "Answer submitted successfully!",
+            is_correct: isCorrect,
+            previous_difficulty: student.current_difficulty,
+            new_difficulty: newDifficulty,
+            correct_answer: question.correct_answer // Optional: sending this back so the UI can show the right answer
+        });
+
+    } catch (error) {
+        console.error("Submission Error:", error);
+        res.status(500).json({ error: "Failed to submit answer." });
+    }
+});
+
 app.listen(PORT, () => {
     console.log(`Server is running on http://localhost:${PORT}`);
 });
