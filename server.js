@@ -210,6 +210,51 @@ app.post('/generate-quiz', async (req, res) => {
     }
 });
 
+// --- ENDPOINT: Quiz Retrieval ---
+app.get('/quiz', (req, res) => {
+    try {
+        // Grab the difficulty query parameter if the user provided one
+        const { difficulty } = req.query;
+        
+        // Base SQL query
+        let query = 'SELECT * FROM questions';
+        let params = [];
+
+        // If they asked for a specific difficulty, update the query
+        if (difficulty) {
+            query += ' WHERE difficulty = ?';
+            params.push(difficulty);
+        }
+
+        // Fetch the questions from the database
+        const rawQuestions = db.prepare(query).all(...params);
+
+        if (rawQuestions.length === 0) {
+            return res.status(404).json({ message: "No questions found." });
+        }
+
+        // Format the output to hide the correct answer and parse the options JSON
+        const safeQuestions = rawQuestions.map(q => ({
+            question_id: q.id,
+            type: q.type,
+            difficulty: q.difficulty,
+            question_text: q.question_text,
+            // Convert the stringified array back into a real JavaScript array
+            options: JSON.parse(q.options) 
+        }));
+
+        res.status(200).json({
+            message: "Quizzes retrieved successfully!",
+            total_questions: safeQuestions.length,
+            data: safeQuestions
+        });
+
+    } catch (error) {
+        console.error("Retrieval Error:", error);
+        res.status(500).json({ error: "Failed to fetch quizzes." });
+    }
+});
+
 app.listen(PORT, () => {
     console.log(`Server is running on http://localhost:${PORT}`);
 });
