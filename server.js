@@ -13,7 +13,9 @@ const PORT = process.env.PORT || 3000;
 // Connect to the SQLite database
 const dbPath = path.join(__dirname, 'peblo.db');
 const db = new Database(dbPath);
-
+const { GoogleGenerativeAI } = require('@google/generative-ai');
+// Initialize Gemini with your API key
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 app.use(express.json());
 const upload = multer({ dest: 'uploads/' }); 
 
@@ -107,6 +109,104 @@ app.post('/ingest', upload.single('file'), async (req, res) => {
         }
         console.error("Ingestion Error:", error);
         res.status(500).json({ error: "Failed to process the PDF. " + error.message });
+    }
+});
+
+// --- ENDPOINT: Quiz Generation ---
+app.post('/generate-quiz', async (req, res) => {
+    try {
+        const { source_id } = req.body;
+
+        if (!source_id) {
+            return res.status(400).json({ error: "Please provide a source_id in the JSON body." });
+        }
+
+        // 1. Fetch the chunks for this source from the database
+        const chunks = db.prepare('SELECT * FROM chunks WHERE source_id = ?').all(source_id);
+        
+        if (chunks.length === 0) {
+            return res.status(404).json({ error: "No text chunks found for this source_id." });
+        }
+
+        // We will just process the first chunk for this assignment to keep responses fast
+        const chunk = chunks[0]; 
+
+        // 2. Initialize the Gemini Model
+        const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+
+        // 3. Construct the Prompt (Forcing JSON output)
+        const prompt = `
+        You are an expert teacher creating a quiz based STRICTLY on the following text.
+        
+        TEXT:
+        ${chunk.content}
+        
+        Generate exactly 3 questions:
+        - 1 Multiple Choice Question (MCQ)
+        - 1 True/False question
+        - 1 Fill in the blank question
+        
+        Assign a difficulty of 'easy', 'medium', or 'hard' to each based on the concept.
+        
+        You MUST respond ONLY with a valid JSON array. Do not include markdown formatting, backticks, or any other text. 
+        Use this exact schema:
+        [
+          {
+            "question": "The question text",
+            "type": "MCQ", 
+            "options": ["Option A", "Option B", "Option C", "Option D"], 
+            "answer": "The exact correct option string",
+            "difficulty": "easy"
+          }
+        ]
+        Note: For True/False, options should be ["True", "False"]. For Fill in the blank, options can be an empty array [].
+        `;
+
+        console.log("Asking Gemini to generate questions...");
+        
+        // 4. Call Gemini
+        const result = await model.generateContent(prompt);
+        const responseText = result.response.text();
+        
+        // 5. Clean the response (Gemini sometimes sneaks in ```json markdown blocks, we must strip them)
+        const cleanJsonString = responseText.replace(/```json/gi, '').replace(/```/gi, '').trim();
+        
+        // Parse the string into an actual JavaScript array of objects
+        const generatedQuestions = JSON.parse(cleanJsonString);
+
+        // 6. Save the questions to the database
+        const insertQuestion = db.prepare(`
+            INSERT INTO questions (id, chunk_id, type, difficulty, question_text, options, correct_answer) 
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        
+        const transaction = db.transaction(() => {
+            for (const q of generatedQuestions) {
+                const qId = `Q_${crypto.randomUUID()}`;
+                insertQuestion.run(
+                    qId, 
+                    chunk.id, 
+                    q.type, 
+                    q.difficulty, 
+                    q.question, 
+                    JSON.stringify(q.options || []), 
+                    q.answer
+                );
+            }
+        });
+
+        transaction();
+
+        // 7. Return success
+        res.status(200).json({
+            message: "Quiz generated and saved successfully!",
+            chunk_used: chunk.id,
+            questions: generatedQuestions
+        });
+
+    } catch (error) {
+        console.error("Generation Error:", error);
+        res.status(500).json({ error: "Failed to generate quiz from AI." });
     }
 });
 
