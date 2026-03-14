@@ -1,7 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const multer = require('multer');
-const pdfjsLib = require('pdfjs-dist/legacy/build/pdf.js'); // <-- Mozilla's official engine
+const pdfjsLib = require('pdfjs-dist/legacy/build/pdf.js'); //  Mozilla's official engine
 const Database = require('better-sqlite3');
 const path = require('path');
 const crypto = require('crypto');
